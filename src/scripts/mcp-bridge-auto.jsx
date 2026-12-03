@@ -607,7 +607,7 @@ function setLayerProperties(args) {
         if (threeDLayer !== undefined && threeDLayer !== null) { layer.threeDLayer = !!threeDLayer; changedProperties.push("threeDLayer"); }
         if (position !== undefined && position !== null) {
             var posProp = layer.property("Position");
-            if (posProp.numKeys > 0) { while (posProp.numKeys > 0) { posProp.removeKey(1); } }
+            if (posProp.numKeys > 0) { throw new Error("Position is animated; use keyframe tools instead"); }
             posProp.setValue(position);
             changedProperties.push("position");
         }
@@ -705,7 +705,7 @@ function batchSetLayerProperties(args) {
             if (op.position !== undefined && op.position !== null) {
                 var posProp = layer.property("Position");
                 if (posProp.numKeys > 0) {
-                    while (posProp.numKeys > 0) { posProp.removeKey(1); }
+                    throw new Error("Position is animated; use keyframe tools instead");
                 }
                 posProp.setValue(op.position);
                 changed.push("position");
@@ -991,12 +991,11 @@ function applyEffectSettings(effect, settings) {
                 }
                 
                 // Set the property value if found
-                if (property && property.setValue) {
-                    property.setValue(settings[propName]);
-                }
+                if (!property || !property.setValue) throw new Error('Effect property not found: ' + propName);
+                property.setValue(settings[propName]);
             } catch (e) {
                 // Log error but continue with other properties
-                $.writeln("Error setting effect property '" + propName + "': " + e.toString());
+                throw new Error("Effect setting failed (partial changes possible): " + propName + ": " + e.toString());
             }
         }
     }
@@ -1147,7 +1146,7 @@ function applyEffectTemplate(args) {
                         property.setValue(template.settings[propName]);
                     }
                 } catch (e) {
-                    $.writeln("Warning: Could not set " + propName + " on effect " + effect.name + ": " + e);
+                    throw new Error("Effect setting failed (partial changes possible): " + propName + ": " + e);
                 }
             }
             
@@ -1169,7 +1168,7 @@ function applyEffectTemplate(args) {
                             property.setValue(effectData.settings[propName]);
                         }
                     } catch (e) {
-                        $.writeln("Warning: Could not set " + propName + " on effect " + effect.name + ": " + e);
+                        throw new Error("Effect setting failed (partial changes possible): " + propName + ": " + e);
                     }
                 }
                 
@@ -1241,7 +1240,7 @@ if (typeof JSON === "undefined") {
 if (typeof JSON.parse !== "function") {
     JSON.parse = function (text) {
         // Safe-ish fallback for trusted input (our own command file)
-        return eval("(" + text + ")");
+        return parseBridgeJSON(text);
     };
 }
 if (typeof JSON.stringify !== "function") {
@@ -1281,6 +1280,8 @@ if (typeof JSON.stringify !== "function") {
     })();
 }
 
+JSON.parse = parseBridgeJSON;
+
 // Detect AE version (AE 2025 = version 25.x, AE 2026 = version 26.x)
 var aeVersion = parseFloat(app.version);
 var isAE2025OrLater = aeVersion >= 25.0;
@@ -1305,7 +1306,7 @@ logText.preferredSize.height = 200;
 
 // AE 2025 warning
 if (isAE2025OrLater) {
-    var warning = panel.add("statictext", undefined, "AE 2025+: Dockable panels are not supported. Floating window only.");
+    var warning = panel.add("statictext", undefined, "MCP bridge uses a floating window. Keep it open while running commands.");
     warning.graphics.foregroundColor = warning.graphics.newPen(warning.graphics.PenType.SOLID_COLOR, [1,0.3,0,1], 1);
 }
 
@@ -1495,7 +1496,7 @@ function getLayerInfo() {
 }
 
 // Execute command
-function executeCommand(command, args) {
+function executeCommand(command, args, requestId) {
     var result = "";
 
     logToPanel("Executing command: " + command);
@@ -1506,6 +1507,20 @@ function executeCommand(command, args) {
         logToPanel("Attempting to execute: " + command); // Log before switch
         // Use a switch statement for clarity
         switch (command) {
+            case "fonts": result = workflowFonts(); break;
+            case "textAnimator": result = workflowTextAnimator(args); break;
+            case "addEffect": result = workflowEffect(args); break;
+            case "addMask": result = workflowMask(args); break;
+            case "capabilities": result = workflowCapabilities(); break;
+            case "inspect": result = workflowInspect(args); break;
+            case "typography": result = workflowTypography(args); break;
+            case "animateProperty": result = workflowAnimate(args); break;
+            case "composite": result = workflowComposite(args); break;
+            case "createMesh": result = workflowMesh(args); break;
+            case "previewFrame": result = workflowPreview(args); break;
+            case "scene": result = workflowScene(args); break;
+            case "setProperty": result = workflowSetProperty(args); break;
+            case "importMedia": result = workflowImport(args); break;
             case "getProjectInfo":
                 result = getProjectInfo();
                 break;
@@ -1610,6 +1625,8 @@ function executeCommand(command, args) {
             // Add a timestamp to help identify if we're getting fresh results
             resultObj._responseTimestamp = new Date().toISOString();
             resultObj._commandExecuted = command;
+            resultObj.requestId = requestId;
+            resultObj.status = (resultObj.status === "error" || resultObj.success === false || resultObj.error) ? "failed" : "succeeded";
             resultString = JSON.stringify(resultObj, null, 2);
             logToPanel("Added timestamp to result JSON for tracking freshness.");
         } catch (parseError) {
@@ -1618,7 +1635,7 @@ function executeCommand(command, args) {
             // We'll still continue with the original string
         }
         
-        var resultFile = new File(getResultFilePath());
+        var resultFile = new File(getQueueResultPath(requestId));
         resultFile.encoding = "UTF-8"; // Ensure UTF-8 encoding
         logToPanel("Opening result file for writing...");
         var opened = resultFile.open("w");
@@ -1630,81 +1647,38 @@ function executeCommand(command, args) {
         var written = resultFile.write(resultString);
         if (!written) {
              logToPanel("ERROR: Failed to write to result file (write returned false): " + resultFile.fsName);
-             // Still try to close, but log the error
+             resultFile.close();
+             throw new Error("Failed writing result; changes may have occurred");
         }
         logToPanel("Closing result file...");
         var closed = resultFile.close();
          if (!closed) {
              logToPanel("ERROR: Failed to close result file: " + resultFile.fsName);
-             // Continue, but log the error
+             throw new Error("Failed closing result file");
         }
         logToPanel("Result file write process complete.");
         
         logToPanel("Command completed successfully: " + command); // Changed log message
         statusText.text = "Command completed: " + command;
         
-        // Update command file status
-        logToPanel("Updating command status to completed...");
-        updateCommandStatus("completed");
-        logToPanel("Command status updated.");
-        
     } catch (error) {
-        var errorMsg = "ERROR in executeCommand for '" + command + "': " + error.toString() + (error.line ? " (line: " + error.line + ")" : "");
-        logToPanel(errorMsg); // Log detailed error
-        statusText.text = "Error: " + error.toString();
-        
-        // Write detailed error to result file
-        try {
-            logToPanel("Attempting to write ERROR to result file...");
-            var errorResult = JSON.stringify({ 
-                status: "error", 
-                command: command,
-                message: error.toString(),
-                line: error.line,
-                fileName: error.fileName
-            });
-            var errorFile = new File(getResultFilePath());
-            errorFile.encoding = "UTF-8";
-            if (errorFile.open("w")) {
-                errorFile.write(errorResult);
-                errorFile.close();
-                logToPanel("Successfully wrote ERROR to result file.");
-            } else {
-                 logToPanel("CRITICAL ERROR: Failed to open result file to write error!");
-            }
-        } catch (writeError) {
-             logToPanel("CRITICAL ERROR: Failed to write error to result file: " + writeError.toString());
-        }
-        
-        // Update command file status even after error
-        logToPanel("Updating command status to error...");
-        updateCommandStatus("error");
-        logToPanel("Command status updated to error.");
+        logToPanel('Failed: ' + error.toString());
+        var failure = new File(getQueueResultPath(requestId));
+        failure.encoding = 'UTF-8';
+        if (!failure.open('w')) throw new Error('Cannot write failure result: ' + error.toString());
+        failure.write(JSON.stringify({requestId: requestId, status: 'failed', message: error.toString(), partialChangesPossible: true}));
+        failure.close();
     }
 }
 
-// Update command file status
-function updateCommandStatus(status) {
-    try {
-        var commandFile = new File(getCommandFilePath());
-        if (commandFile.exists) {
-            commandFile.open("r");
-            var content = commandFile.read();
-            commandFile.close();
-            
-            if (content) {
-                var commandData = JSON.parse(content);
-                commandData.status = status;
-                
-                commandFile.open("w");
-                commandFile.write(JSON.stringify(commandData, null, 2));
-                commandFile.close();
-            }
-        }
-    } catch (e) {
-        logToPanel("Error updating command status: " + e.toString());
-    }
+function getQueueFolder(name) {
+    var root = new Folder(Folder.myDocuments.fsName + '/ae-mcp-bridge');
+    if (!root.exists) root.create();
+    var folder = new Folder(root.fsName + '/' + name);
+    if (!folder.exists) folder.create();
+    return folder;
 }
+function getQueueResultPath(id) { return getQueueFolder("results").fsName + "/" + id + ".json"; }
 
 // Log message to panel
 function logToPanel(message) {
@@ -1715,41 +1689,39 @@ function logToPanel(message) {
 // Check for new commands
 function checkForCommands() {
     if (!autoRunCheckbox.value || isChecking) return;
-    
     isChecking = true;
-    
     try {
-        var commandFile = new File(getCommandFilePath());
-        if (commandFile.exists) {
-            commandFile.open("r");
-            var content = commandFile.read();
-            commandFile.close();
-            
-            if (content) {
-                var commandData = (typeof JSON !== "undefined" && JSON.parse)
-                    ? JSON.parse(content)
-                    : eval("(" + content + ")");
-                
-                // Only execute pending commands
-                if (commandData.status === "pending") {
-                    // Update status to running
-                    updateCommandStatus("running");
-                    
-                    // Execute the command
-                    executeCommand(commandData.command, commandData.args || {});
-                }
+        var files = getQueueFolder("requests").getFiles("*.json");
+        files.sort(function(a, b) { return a.modified.getTime() - b.modified.getTime(); });
+        if (files.length) {
+            var file = files[0];
+            // Rename claims the request across multiple bridge windows/processes.
+            var originalName = file.name;
+            if (!file.rename(originalName + ".running")) return;
+            file.encoding = "UTF-8";
+            if (!file.open("r")) throw new Error('Cannot read request');
+            var content = file.read(); file.close();
+            var data = JSON.parse(content);
+            if (!/^[a-f0-9-]{36}$/.test(data.id) || originalName !== data.id + '.json') throw new Error('Invalid request ID');
+            if (typeof data.expiresAt !== 'number' || !isFinite(data.expiresAt)) throw new Error('Invalid expiry');
+            if (data.expiresAt < new Date().getTime()) {
+                var expired = new File(getQueueResultPath(data.id));
+                expired.encoding = "UTF-8";
+                if (expired.open("w")) { expired.write(JSON.stringify({requestId: data.id, status: "expired"})); expired.close(); }
+            } else {
+                app.beginUndoGroup('MCP: ' + data.command);
+                try { executeCommand(data.command, data.args || {}, data.id); }
+                finally { app.endUndoGroup(); }
             }
+            file.remove();
         }
-    } catch (e) {
-        logToPanel("Error checking for commands: " + e.toString());
-    }
-    
-    isChecking = false;
+    } catch (e) { logToPanel('Queue error: ' + e.toString()); }
+    finally { isChecking = false; }
 }
 
 // Set up timer to check for commands
 function startCommandChecker() {
-    app.scheduleTask("checkForCommands()", checkInterval, true);
+    bridgeTimer = app.scheduleTask("checkForCommands()", checkInterval, true);
 }
 
 // Add manual check button
@@ -1764,7 +1736,10 @@ logToPanel("MCP Bridge Auto started");
 logToPanel("Command file: " + getCommandFilePath());
 statusText.text = "Ready - Auto-run is " + (autoRunCheckbox.value ? "ON" : "OFF");
 
-// Start the command checker
+// Retain timer handle and clean up when closed or reloaded.
+if (typeof bridgeTimer !== 'undefined') { try { app.cancelTask(bridgeTimer); } catch (_) {} }
+var bridgeTimer;
+panel.onClose = function () { if (bridgeTimer) app.cancelTask(bridgeTimer); };
 startCommandChecker();
 
 // Show the panel

@@ -1,3 +1,6 @@
+import { toolRegistrar } from "./register-tool.js";
+import { Bridge } from "./bridge.js";
+import { registerWorkflowTools } from "./workflows.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { execSync } from "child_process";
@@ -12,6 +15,8 @@ const server = new McpServer({
   name: "AfterEffectsServer",
   version: "1.0.0"
 });
+
+const registerTool = toolRegistrar(server);
 
 // ES Modules replacement for __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -35,110 +40,17 @@ function getAETempDir(): string {
 
 // Headless CLI execution has been removed. All interactions are routed through the Bridge panel.
 
-// Helper function to read results from After Effects temp file
-function readResultsFromTempFile(): string {
-  try {
-    const tempFilePath = path.join(getAETempDir(), 'ae_mcp_result.json');
-    
-    // Add debugging info
-    console.error(`Checking for results at: ${tempFilePath}`);
-    
-    if (fs.existsSync(tempFilePath)) {
-      // Get file stats to check modification time
-      const stats = fs.statSync(tempFilePath);
-      console.error(`Result file exists, last modified: ${stats.mtime.toISOString()}`);
-      
-      const content = fs.readFileSync(tempFilePath, 'utf8');
-      console.error(`Result file content length: ${content.length} bytes`);
-      
-      // If the result file is older than 30 seconds, warn the user
-      const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);
-      if (stats.mtime < thirtySecondsAgo) {
-        console.error(`WARNING: Result file is older than 30 seconds. After Effects may not be updating results.`);
-        return JSON.stringify({ 
-          warning: "Result file appears to be stale (not recently updated).",
-          message: "This could indicate After Effects is not properly writing results or the MCP Bridge Auto panel isn't running.",
-          lastModified: stats.mtime.toISOString(),
-          originalContent: content
-        });
-      }
-      
-      return content;
-    } else {
-      console.error(`Result file not found at: ${tempFilePath}`);
-      return JSON.stringify({ error: "No results file found. Please run a script in After Effects first." });
-    }
-  } catch (error) {
-    console.error("Error reading results file:", error);
-    return JSON.stringify({ error: `Failed to read results: ${String(error)}` });
-  }
+const bridge = new Bridge(getAETempDir());
+let lastQueuedId: string;
+function readResultsFromTempFile(): string { return bridge.read(); }
+async function waitForBridgeResult(_command?: string, timeoutMs = 10000, _pollMs = 100): Promise<string> {
+  return bridge.wait(lastQueuedId, timeoutMs);
 }
-
-// Helper to wait for a fresh result produced by a specific command
-async function waitForBridgeResult(expectedCommand?: string, timeoutMs: number = 5000, pollMs: number = 250): Promise<string> {
-  const start = Date.now();
-  const resultPath = path.join(getAETempDir(), 'ae_mcp_result.json');
-  let lastSize = -1;
-
-  while (Date.now() - start < timeoutMs) {
-    if (fs.existsSync(resultPath)) {
-      try {
-        const content = fs.readFileSync(resultPath, 'utf8');
-        if (content && content.length > 0 && content.length !== lastSize) {
-          lastSize = content.length;
-          try {
-            const parsed = JSON.parse(content);
-            if (!expectedCommand || parsed._commandExecuted === expectedCommand) {
-              return content;
-            }
-          } catch {
-            // not JSON yet; continue polling
-          }
-        }
-      } catch {
-        // transient read error; continue polling
-      }
-    }
-    await new Promise(r => setTimeout(r, pollMs));
-  }
-  return JSON.stringify({ error: `Timed out waiting for bridge result${expectedCommand ? ` for command '${expectedCommand}'` : ''}.` });
+function writeCommandFile(command: string, args: Record<string, unknown> = {}): void {
+  lastQueuedId = bridge.enqueue(command, args);
 }
-
-// Helper function to write command to file
-function writeCommandFile(command: string, args: Record<string, any> = {}): void {
-  try {
-    const commandFile = path.join(getAETempDir(), 'ae_command.json');
-    const commandData = {
-      command,
-      args,
-      timestamp: new Date().toISOString(),
-      status: "pending"  // pending, running, completed, error
-    };
-    fs.writeFileSync(commandFile, JSON.stringify(commandData, null, 2));
-    console.error(`Command "${command}" written to ${commandFile}`);
-  } catch (error) {
-    console.error("Error writing command file:", error);
-  }
-}
-
-// Helper function to clear the results file to avoid stale cache
-function clearResultsFile(): void {
-  try {
-    const resultFile = path.join(getAETempDir(), 'ae_mcp_result.json');
-    
-    // Write a placeholder message to indicate the file is being reset
-    const resetData = {
-      status: "waiting",
-      message: "Waiting for new result from After Effects...",
-      timestamp: new Date().toISOString()
-    };
-    
-    fs.writeFileSync(resultFile, JSON.stringify(resetData, null, 2));
-    console.error(`Results file cleared at ${resultFile}`);
-  } catch (error) {
-    console.error("Error clearing results file:", error);
-  }
-}
+function clearResultsFile(): void { /* Per-request results are never cleared by another request. */ }
+registerWorkflowTools(server, bridge);
 
 // Add a resource to expose project compositions
 server.resource(
@@ -161,9 +73,9 @@ server.resource(
 );
 
 // Add a tool for running read-only scripts
-server.tool(
+registerTool(
   "run-script",
-  "Run a read-only script in After Effects",
+  "Queue a predefined operation in After Effects (may modify the project)",
   {
     script: z.string().describe("Name of the predefined script to run"),
     parameters: z.record(z.string(), z.unknown()).optional().describe("Optional parameters for the script")
@@ -216,7 +128,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to run "${script}" has been queued.\n` +
+            text: `Command to run "${script}" has been queued (requestId: ${lastQueuedId}).\n` +
                   `Please ensure the "MCP Bridge Auto" panel is open in After Effects.\n` +
                   `Use the "get-results" tool after a few seconds to check for results.`
           }
@@ -237,13 +149,13 @@ server.tool(
 );
 
 // Add a tool to get the results from the last script execution
-server.tool(
+registerTool(
   "get-results",
   "Get results from the last script executed in After Effects",
-  {},
-  async () => {
+  { requestId: z.string().uuid().optional() },
+  async ({ requestId }) => {
     try {
-      const result = readResultsFromTempFile();
+      const result = bridge.read(requestId);
       return {
         content: [
           {
@@ -283,7 +195,10 @@ server.prompt(
   }
 );
 
-server.prompt(
+(server.prompt.bind(server) as unknown as (
+  name: string, schema: {compositionName: z.ZodString},
+  handler: (args: {compositionName: string}) => import('@modelcontextprotocol/sdk/types.js').GetPromptResult
+) => void)(
   "analyze-composition",
   {
     compositionName: z.string().describe("Name of the composition to analyze")
@@ -319,7 +234,7 @@ server.prompt(
 );
 
 // Add a tool to provide help and instructions
-server.tool(
+registerTool(
   "get-help",
   "Get help on using the After Effects MCP integration",
   {},
@@ -386,7 +301,7 @@ Note: The auto-running panel can be left open in After Effects to continuously l
 );
 
 // Add a tool specifically for creating compositions
-server.tool(
+registerTool(
   "create-composition",
   "Create a new composition in After Effects with specified parameters",
   {
@@ -411,7 +326,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to create composition "${params.name}" has been queued.\n` +
+            text: `Command to create composition "${params.name}" has been queued (requestId: ${lastQueuedId}).\n` +
                   `Please ensure the "MCP Bridge Auto" panel is open in After Effects.\n` +
                   `Use the "get-results" tool after a few seconds to check for results.`
           }
@@ -444,7 +359,7 @@ const LayerIdentifierSchema = {
 const KeyframeValueSchema = z.unknown().describe("The value for the keyframe (e.g., [x,y] for Position, [w,h] for Scale, angle for Rotation, percentage for Opacity)");
 
 // Tool for setting a layer keyframe
-server.tool(
+registerTool(
   "setLayerKeyframe", // Corresponds to the function name in ExtendScript
   "Set a keyframe for a specific layer property at a given time.",
   {
@@ -462,7 +377,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to set keyframe for "${parameters.propertyName}" on layer ${parameters.layerIndex} in comp ${parameters.compIndex} has been queued.\n` +
+            text: `Command to set keyframe for "${parameters.propertyName}" on layer ${parameters.layerIndex} in comp ${parameters.compIndex} has been queued (requestId: ${lastQueuedId}).\n` +
                   `Use the "get-results" tool after a few seconds to check for confirmation.`
           }
         ]
@@ -482,7 +397,7 @@ server.tool(
 );
 
 // Tool for setting a layer expression
-server.tool(
+registerTool(
   "setLayerExpression", // Corresponds to the function name in ExtendScript
   "Set or remove an expression for a specific layer property.",
   {
@@ -499,7 +414,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to set expression for "${parameters.propertyName}" on layer ${parameters.layerIndex} in comp ${parameters.compIndex} has been queued.\n` +
+            text: `Command to set expression for "${parameters.propertyName}" on layer ${parameters.layerIndex} in comp ${parameters.compIndex} has been queued (requestId: ${lastQueuedId}).\n` +
                   `Use the "get-results" tool after a few seconds to check for confirmation.`
           }
         ]
@@ -522,7 +437,7 @@ server.tool(
 
 // --- BEGIN NEW TESTING TOOL --- 
 // Add a special tool for directly testing the keyframe functionality
-server.tool(
+registerTool(
   "test-animation",
   "Test animation functionality in After Effects",
   {
@@ -637,7 +552,7 @@ This bypasses the MCP Bridge Auto panel and will directly modify the specified l
 // --- BEGIN NEW EFFECTS TOOLS ---
 
 // Add a tool for applying effects to layers
-server.tool(
+registerTool(
   "apply-effect",
   "Apply an effect to a layer in After Effects",
   {
@@ -658,7 +573,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to apply effect to layer ${parameters.layerIndex} in composition ${parameters.compIndex} has been queued.\n` +
+            text: `Command to apply effect to layer ${parameters.layerIndex} in composition ${parameters.compIndex} has been queued (requestId: ${lastQueuedId}).\n` +
                   `Use the "get-results" tool after a few seconds to check for confirmation.`
           }
         ]
@@ -678,7 +593,7 @@ server.tool(
 );
 
 // Add a tool for applying effect templates
-server.tool(
+registerTool(
   "apply-effect-template",
   "Apply a predefined effect template to a layer in After Effects",
   {
@@ -706,7 +621,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Command to apply effect template '${parameters.templateName}' to layer ${parameters.layerIndex} in composition ${parameters.compIndex} has been queued.\n` +
+            text: `Command to apply effect template '${parameters.templateName}' to layer ${parameters.layerIndex} in composition ${parameters.compIndex} has been queued (requestId: ${lastQueuedId}).\n` +
                   `Use the "get-results" tool after a few seconds to check for confirmation.`
           }
         ]
@@ -728,7 +643,7 @@ server.tool(
 // --- END NEW EFFECTS TOOLS ---
 
 // Add direct MCP function for applying effects
-server.tool(
+registerTool(
   "mcp_aftereffects_applyEffect",
   "Apply an effect to a layer in After Effects",
   {
@@ -744,10 +659,10 @@ server.tool(
       writeCommandFile("applyEffect", parameters);
       
       // Wait a bit for After Effects to process the command
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      const requestId = lastQueuedId;
       
       // Get the results
-      const result = readResultsFromTempFile();
+      const result = await bridge.wait(requestId);
       
       return {
         content: [
@@ -772,7 +687,7 @@ server.tool(
 );
 
 // Add direct MCP function for applying effect templates
-server.tool(
+registerTool(
   "mcp_aftereffects_applyEffectTemplate",
   "Apply a predefined effect template to a layer in After Effects",
   {
@@ -797,10 +712,10 @@ server.tool(
       writeCommandFile("applyEffectTemplate", parameters);
       
       // Wait a bit for After Effects to process the command
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      const requestId = lastQueuedId;
       
       // Get the results
-      const result = readResultsFromTempFile();
+      const result = await bridge.wait(requestId);
       
       return {
         content: [
@@ -825,7 +740,7 @@ server.tool(
 );
 
 // Update help information to include the new effects tools
-server.tool(
+registerTool(
   "mcp_aftereffects_get_effects_help",
   "Get help on using After Effects effects",
   {},
@@ -910,7 +825,7 @@ To apply the "cinematic-look" template:
 );
 
 // Add a direct tool for our bridge test effects
-server.tool(
+registerTool(
   "run-bridge-test",
   "Run the bridge test effects script to verify communication and apply test effects",
   {},
@@ -926,7 +841,7 @@ server.tool(
         content: [
           {
             type: "text",
-            text: `Bridge test effects command has been queued.\n` +
+            text: `Bridge test effects command has been queued (requestId: ${lastQueuedId}).\n` +
                   `Please ensure the "MCP Bridge Auto" panel is open in After Effects.\n` +
                   `Use the "get-results" tool after a few seconds to check for the test results.`
           }
