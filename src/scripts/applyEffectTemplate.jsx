@@ -126,7 +126,11 @@ function applyEffectTemplate(args) {
         // Check if the requested template exists
         var template = templates[templateName];
         if (!template) {
-            var availableTemplates = Object.keys(templates).join(", ");
+            var templateNames = [];
+            for (var templateKey in templates) {
+                if (templates.hasOwnProperty(templateKey)) templateNames.push(templateKey);
+            }
+            var availableTemplates = templateNames.join(", ");
             throw new Error("Template '" + templateName + "' not found. Available templates: " + availableTemplates);
         }
         
