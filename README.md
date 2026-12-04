@@ -1,6 +1,6 @@
 # 🎬 After Effects MCP Server
 
-![Node.js](https://img.shields.io/badge/node-%3E=20.x-brightgreen.svg)
+![Node.js](https://img.shields.io/badge/node-%3E=24.x-brightgreen.svg)
 ![Build](https://img.shields.io/badge/build-passing-success)
 ![License](https://img.shields.io/github/license/Dakkshin/after-effects-mcp)
 ![Platform](https://img.shields.io/badge/platform-after%20effects-blue)
@@ -62,7 +62,7 @@
 
 ### 🛠 Prerequisites
 - Adobe After Effects (2022 or later)
-- Node.js (v20 or later)
+- Node.js (v24 or later)
 - npm or yarn package manager
 
 ### 📥 Installation
@@ -248,7 +248,7 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## AE 26.3 workflow tools (initial implementation)
 
-Target: **Windows 11 / After Effects 26.3.0**. Node **20+** is required.
+Target: **Windows 11 / After Effects 26.3.0**. Node **24+** is required.
 These tools have automated server/mock coverage, but have **not yet been verified
 inside a live AE 26.3 installation**. API availability is checked where possible;
 Object Matte automation, Substance assignment, SVG/logo workflows and UXP are not
