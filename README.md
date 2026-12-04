@@ -1,6 +1,6 @@
 # 🎬 After Effects MCP Server
 
-![Node.js](https://img.shields.io/badge/node-%3E=14.x-brightgreen.svg)
+![Node.js](https://img.shields.io/badge/node-%3E=20.x-brightgreen.svg)
 ![Build](https://img.shields.io/badge/build-passing-success)
 ![License](https://img.shields.io/github/license/Dakkshin/after-effects-mcp)
 ![Platform](https://img.shields.io/badge/platform-after%20effects-blue)
@@ -62,7 +62,7 @@
 
 ### 🛠 Prerequisites
 - Adobe After Effects (2022 or later)
-- Node.js (v14 or later)
+- Node.js (v20 or later)
 - npm or yarn package manager
 
 ### 📥 Installation
@@ -245,3 +245,80 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 ## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
+
+## AE 26.3 workflow tools (initial implementation)
+
+Target: **Windows 11 / After Effects 26.3.0**. Node **20+** is required.
+These tools have automated server/mock coverage, but have **not yet been verified
+inside a live AE 26.3 installation**. API availability is checked where possible;
+Object Matte automation, Substance assignment, SVG/logo workflows and UXP are not
+part of this implementation.
+
+**Upgrade both components together:** run `npm ci`, `npm run build`, then
+`npm run install-bridge`. Close the old bridge window before opening the updated
+one. The installer must copy **build/scripts/mcp-bridge-auto.jsx**, not the source
+file: the build combines the parser, workflow handlers and UI into one script.
+Use `AE_INSTALL_PATH` to select a nonstandard installation directory. If copying
+is denied, use an elevated terminal or manually copy the built file. Enable
+“Allow Scripts to Write Files and Access Network” in AE preferences.
+
+| Tool | Purpose |
+| --- | --- |
+| `get-capabilities` | AE build and installed effect catalog |
+| `inspect-properties` | Stable layer IDs, renderer list, incremental property inspection |
+| `list-fonts` | Font PostScript names and available design axes |
+| `style-text` | Create/style editable text; reports actual font |
+| `add-text-animator` | Text animator with range selector, including variable font axis |
+| `animate-property` | Keyframe batches, linear/hold interpolation, optional expressions |
+| `set-property` | Static numeric/vector/boolean controls; refuses animated properties |
+| `import-media` | Import local media and add it to a composition |
+| `set-compositing` | Explicit matte source, parenting, adjustment-layer flag |
+| `add-mask` | Add polygon mask with optional feather |
+| `add-effect` | Add installed effect by match name, then inspect its controls |
+| `create-scene-element` | Camera, light, null, or renderer selection |
+| `create-mesh` | Native parametric mesh, gated on installed scripting API |
+| `export-preview-frame` | Export PNG without overwriting an existing file |
+
+### Suggested first test
+
+1. Open a **disposable project**, run `get-capabilities`, then list compositions
+   using `run-script` with `script: "listCompositions"`. Poll `get-results` with
+   the returned `requestId`; use the composition's `id` as `compId`.
+2. Call `style-text` with `{ "compId": 1, "text": "Hello AE", "fontSize": 96 }`,
+   replacing `1` with the real composition ID.
+3. Use the returned `layerId` with `inspect-properties`. Property paths are arrays
+   of match names and/or 1-based property indices. For example, opacity is
+   `["ADBE Transform Group", "ADBE Opacity"]`.
+4. Animate opacity using `animate-property` with keys
+   `[{"time":0,"value":0},{"time":1,"value":100}]`.
+5. Export a frame with `export-preview-frame`, specifying a new `.png` path in an
+   existing local directory on the **AE workstation**, not a remote client's disk.
+6. For native 3D, inspect `renderers`, select the exact available renderer string,
+   create a mesh, then inspect its geometry controls before modifying them.
+
+### Bridge behavior and limitations
+
+- Requests and correlated results now live under
+  `Documents/ae-mcp-bridge/requests` and `results`. The old single-file protocol
+  is no longer consumed. Keep one AE instance and one bridge panel open.
+- New tools wait up to 10 seconds. An `unknown` timeout does **not** mean failure:
+  poll `get-results` with the same `requestId`. Never automatically retry a
+  mutation. Unstarted requests expire after 60 seconds.
+- Closed/crashed AE can leave `.running` requests behind. They are deliberately
+  **not replayed**. Inspect the project before deciding whether to retry.
+- Results are retained for debugging; remove old results only when no client
+  needs them. Automatic retention cleanup and heartbeat UI remain future work.
+- `AE_MCP_READONLY=1` blocks server mutations (including frame export). This is
+  not an OS security boundary: the bridge mailbox must remain private to your
+  trusted local account. Expressions are executable AE code.
+- Mutations are grouped for AE Undo, not transactional rollback. A failed
+  operation can leave partial changes; inspect or undo before retrying.
+- Static property edits refuse animated properties; legacy position setters no
+  longer silently remove position keyframes. Existing other legacy behaviors
+  have not all been modernized; prefer the new typed workflow tools.
+- Easing curves, per-character style ranges, automatic relinking, project-save
+  and render-queue controls are still planned. Mesh material assignment and
+  Object Matte/Mask Tracker automation require further API investigation.
+
+Run `npm run typecheck` and `npm test` for local checks. See
+[the development plan](docs/AE-2026-DEVELOPMENT-PLAN.md) for the broader roadmap.
