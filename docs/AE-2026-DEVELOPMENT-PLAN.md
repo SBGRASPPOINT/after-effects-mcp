@@ -184,3 +184,18 @@ advanced easing/range styling, relinking, saving/render queue, material APIs and
 Object Matte automation remain future work. Installation currently assumes the
 Node home Documents directory matches AE Folder.myDocuments; redirected Windows
 Documents folders require validation before use.
+
+### M2 implementation update
+
+Implemented on `arena/5f3ba188-after-effects-mcp` from main:
+- Canonical stable-ID project inspection, media relink, save-as and precomposition.
+- Bezier/asymmetric interpolation, temporal easing and preflight of ease dimensions.
+- Strict match-name/index property resolution and leaf keyframe/expression readback.
+- Render-template discovery, guarded single-file movie submission, status and explicit rendering.
+- Workflow help generated from tool registrations; new core handlers isolated in one bundled JSX source.
+- Regression and MCP catalog/schema tests under Node 24; no live AE rendering available here.
+
+M2's live exit criterion remains pending workstation testing. Legacy aliases remain
+untouched; removing all historical standalone/bridge duplication is deferred to
+avoid changing legacy execution semantics during this workflow expansion. Render
+sequences and progress/cancellation are also out of scope for this first M2 pass.

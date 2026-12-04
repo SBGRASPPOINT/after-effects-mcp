@@ -13,8 +13,18 @@ function workflowLayer(comp, args) {
 function workflowProperty(layer, propertyPath) {
     var prop = layer;
     for (var i = 0; i < propertyPath.length; i++) {
-        prop = prop.property(propertyPath[i]);
-        if (!prop) throw new Error('Property path not found at ' + propertyPath[i]);
+        var segment = propertyPath[i];
+        if (typeof segment === 'number') prop = prop.property(segment);
+        else {
+            // Only internal match names are accepted, never localized or ambiguous display names.
+            var candidate = prop.property(segment);
+            if (!candidate || candidate.matchName !== segment) throw new Error('Use a match name or 1-based index: ' + segment);
+            var matches = 0;
+            for (var j = 1; j <= prop.numProperties; j++) if (prop.property(j).matchName === segment) matches++;
+            if (matches > 1) throw new Error('Ambiguous match name; use inspected index: ' + segment);
+            prop = candidate;
+        }
+        if (!prop) throw new Error('Property path not found at ' + segment);
     }
     return prop;
 }
@@ -27,6 +37,11 @@ function workflowInspect(args) {
     }
     var layer = workflowLayer(comp, args);
     var group = args.propertyPath && args.propertyPath.length ? workflowProperty(layer, args.propertyPath) : layer;
+    if (group.propertyType === PropertyType.PROPERTY) {
+        var keys = [];
+        for (var ki = 1; ki <= group.numKeys; ki++) keys.push({index: ki, time: group.keyTime(ki), value: group.keyValue(ki), inInterpolation: String(group.keyInInterpolationType(ki)), outInterpolation: String(group.keyOutInterpolationType(ki))});
+        return {layerId: layer.id, matchName: group.matchName, value: group.value, numKeys: group.numKeys, keys: keys, expression: group.canSetExpression ? group.expression : null, expressionError: group.canSetExpression ? group.expressionError : null};
+    }
     var properties = [];
     for (var j = 1; j <= group.numProperties; j++) {
         var p = group.property(j);
@@ -57,13 +72,30 @@ function workflowTypography(args) {
 function workflowAnimate(args) {
     var prop = workflowProperty(workflowLayer(workflowComp(args), args), args.propertyPath);
     if (!prop.canVaryOverTime) throw new Error('Property cannot be animated');
-    for (var i = 0; i < args.keyframes.length; i++) {
-        var key = args.keyframes[i];
+    // Validate the complete batch before creating any keyframes.
+    var prepared = [], seenTimes = {};
+    for (var k = 0; k < args.keyframes.length; k++) {
+        var input = args.keyframes[k];
+        if (seenTimes[String(input.time)]) throw new Error('Duplicate keyframe time');
+        seenTimes[String(input.time)] = true;
+        var dimensions = prop.value instanceof Array ? prop.value.length : 0;
+        if (dimensions && (!(input.value instanceof Array) || input.value.length !== dimensions)) throw new Error('Keyframe value dimensions mismatch');
+        if (!dimensions && typeof input.value !== typeof prop.value) throw new Error('Keyframe value type mismatch');
+        var incoming = coreInterpolation(input.inInterpolation || input.interpolation || 'linear');
+        var outgoing = coreInterpolation(input.outInterpolation || input.interpolation || 'linear');
+        if (!prop.isInterpolationTypeValid(incoming) || !prop.isInterpolationTypeValid(outgoing)) throw new Error('Interpolation unsupported');
+        prepared.push({key: input, incoming: incoming, outgoing: outgoing,
+            easeIn: input.easeIn ? coreEase(prop, input.easeIn) : null,
+            easeOut: input.easeOut ? coreEase(prop, input.easeOut) : null});
+    }
+    if (args.expression !== undefined && !prop.canSetExpression) throw new Error('Expressions unsupported');
+    for (var i = 0; i < prepared.length; i++) {
+        var entry = prepared[i], key = entry.key;
         prop.setValueAtTime(key.time, key.value);
         var index = prop.nearestKeyIndex(key.time);
-        if (key.interpolation) {
-            var type = key.interpolation === 'hold' ? KeyframeInterpolationType.HOLD : KeyframeInterpolationType.LINEAR;
-            prop.setInterpolationTypeAtKey(index, type, type);
+        if (key.interpolation || key.inInterpolation || key.outInterpolation) prop.setInterpolationTypeAtKey(index, entry.incoming, entry.outgoing);
+        if (entry.easeIn || entry.easeOut) {
+            prop.setTemporalEaseAtKey(index, entry.easeIn || prop.keyInTemporalEase(index), entry.easeOut || prop.keyOutTemporalEase(index));
         }
     }
     if (args.expression !== undefined) {
@@ -105,7 +137,7 @@ function workflowPreview(args) {
     if (!/\.png$/i.test(output.name)) throw new Error('Output must be a PNG file');
     if (output.exists) throw new Error('Output exists; choose a new path');
     if (!output.parent.exists) throw new Error('Output directory does not exist');
-    if (args.time > comp.duration) throw new Error('Time exceeds composition duration');
+    if (args.time >= comp.duration) throw new Error('Time exceeds composition duration');
     comp.saveFrameToPng(args.time, output);
     return {path: output.fsName, time: args.time, message: 'Review color management against the AE viewer'};
 }

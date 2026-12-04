@@ -7,7 +7,7 @@ export class Bridge {
   latest?: string;
   constructor(readonly directory: string) {}
   enqueue(command: string, args: Record<string, unknown> = {}, lifetimeMs = 60000): string {
-    if (process.env.AE_MCP_READONLY === '1' && !['capabilities', 'fonts', 'inspect', 'listCompositions', 'getProjectInfo', 'getLayerInfo'].includes(command)) {
+    if (process.env.AE_MCP_READONLY === '1' && !['projectInspect', 'queueStatus', 'capabilities', 'fonts', 'inspect', 'listCompositions', 'getProjectInfo', 'getLayerInfo'].includes(command)) {
       throw new Error('READ_ONLY: mutations are disabled');
     }
     const id = randomUUID();

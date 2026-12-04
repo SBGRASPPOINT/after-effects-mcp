@@ -55,7 +55,7 @@ test('workflow handlers preserve animated properties', () => {
   const comp = vm.runInContext('new CompItem()',ctx);
   comp.id=1; comp.numLayers=1; comp.layer=()=>({id:2,property:()=>({numKeys:2,setValue:()=>{throw Error('must not write')}})});
   vm.runInContext(fs.readFileSync('src/scripts/workflows.jsx','utf8'),ctx);
-  assert.throws(()=>ctx.workflowSetProperty({compId:1,layerId:2,propertyPath:['Position'],value:[1,2]}),/Animated property/);
+  assert.throws(()=>ctx.workflowSetProperty({compId:1,layerId:2,propertyPath:[1],value:[1,2]}),/Animated property/);
 });
 test('packaged bridge contains strict parser and workflow handlers', () => {
   const text = fs.readFileSync('build/scripts/mcp-bridge-auto.jsx','utf8');
@@ -117,4 +117,12 @@ test('JSX sources avoid known ES5-only helpers (string indexOf remains ES3-safe)
     const text = fs.readFileSync('src/scripts/'+file,'utf8');
     assert.doesNotMatch(text, /\b(?:Date\.now|Object\.keys|Array\.isArray)\s*\(|\.(?:trim|forEach|map|filter)\s*\(/, file);
   }
+});
+test('M2 readonly classification allows inspection but blocks saves, render and template probes', t => {
+  const b = fixture(t), old = process.env.AE_MCP_READONLY;
+  process.env.AE_MCP_READONLY = '1';
+  try {
+    b.enqueue('projectInspect'); b.enqueue('queueStatus');
+    for (const command of ['saveProject','relinkMedia','precompose','queueSubmit','queueRender','renderTemplates']) assert.throws(()=>b.enqueue(command),/READ_ONLY/);
+  } finally { if (old === undefined) delete process.env.AE_MCP_READONLY; else process.env.AE_MCP_READONLY = old; }
 });

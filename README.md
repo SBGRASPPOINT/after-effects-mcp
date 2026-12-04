@@ -316,9 +316,68 @@ is denied, use an elevated terminal or manually copy the built file. Enable
 - Static property edits refuse animated properties; legacy position setters no
   longer silently remove position keyframes. Existing other legacy behaviors
   have not all been modernized; prefer the new typed workflow tools.
-- Easing curves, per-character style ranges, automatic relinking, project-save
-  and render-queue controls are still planned. Mesh material assignment and
-  Object Matte/Mask Tracker automation require further API investigation.
+- Per-character style ranges and automatic relink search remain planned. M2 adds
+  easing, explicit relinking, save-as and guarded render-queue controls below.
+  Mesh material assignment and Object Matte/Mask Tracker automation still require
+  further API investigation.
 
 Run `npm run typecheck` and `npm test` for local checks. See
 [the development plan](docs/AE-2026-DEVELOPMENT-PLAN.md) for the broader roadmap.
+
+## M2: core workflow and feedback
+
+New canonical tools (legacy tool names remain available):
+
+| Tool | Behavior |
+| --- | --- |
+| `inspect-project` | Complete project-item list, stable IDs, missing footage and comp settings |
+| `relink-media` | Replace file-backed footage by item ID, retaining project references |
+| `save-project-as` | Save to a **new absolute `.aep` path**; refuses existing files |
+| `precompose-layers` | Move all attributes into a precomp using stable layer IDs |
+| `get-render-templates` | Probe installed templates using a temporary queue item, then remove it |
+| `inspect-render-queue` | Queue status, composition IDs, templates and output paths |
+| `submit-render` | Add a disabled single-file AVI/QuickTime job with exact template names |
+| `render-queue-item` | Render one verified job with `confirm: true`; temporarily disable other pending jobs |
+| `get-workflow-help` | Catalog generated from canonical tool registrations, including parameters |
+
+`animate-property` additionally accepts `bezier`, asymmetric `inInterpolation` /
+`outInterpolation`, and `easeIn` / `easeOut` arrays of `{speed, influence}`.
+Influence is 0.1–100. One ease entry broadcasts to every temporal dimension;
+otherwise provide one per non-spatial vector dimension. Existing keys remain,
+except a key at an explicitly supplied time is updated. Duplicate times and
+invalid ease dimensions are rejected before key writes. Host write failures can
+still leave partial changes; this is not a transaction.
+
+`inspect-properties` now returns leaf values, keyframe times/values/interpolation
+and expression errors. Use internal **match names** or inspected 1-based indices:
+localized/display names and repeated ambiguous match names are rejected. After
+adding/reordering effects or precomposing, inspect again before using indices.
+
+### Live AE acceptance checklist (not yet verified in this environment)
+
+1. Use a disposable project. Create a comp; obtain its `compId` from `inspect-project`.
+2. Import a local asset using `import-media`. Relink its `itemId` to another test
+   file with `relink-media`; confirm all referring layers update.
+3. Animate a test property using bezier easing, then read it back through
+   `inspect-properties`. Confirm an unrelated pre-existing key remains.
+4. Precompose two layer IDs. Reinspect both compositions; IDs and property indices
+   should never be assumed to survive structural edits.
+5. Export a unique PNG review frame. Open it manually to check appearance/color.
+6. Save using `save-project-as` to a new absolute `.aep` path. Repeat and confirm
+   overwrite is refused. Save-as changes the project's current save location.
+7. Call `get-render-templates` with the comp ID. Select installed templates
+   producing **AVI or QuickTime**, then `submit-render` with their exact names and
+   a new `.avi` / `.mov` output path matching that template.
+8. Inspect the queue and call `render-queue-item` with the returned queue index,
+   `compId`, exact output path, and `confirm: true`. Never reuse an index after
+   manual queue changes without checking it again.
+9. Rendering blocks AE scripting: after an MCP timeout, poll `get-results` with
+   the same request ID; do not resubmit. Status cannot update during a blocking
+   render through this panel. Verify the finished movie manually.
+
+Sequence export, arbitrary output formats, render cancellation/progress callbacks,
+automatic overwrite and full legacy-handler consolidation are not included.
+Movie format detection currently uses AE's string settings `Format` field; if a
+localized/custom template is not recognized, submission fails safely and removes
+the temporary item. Verify on your AE language/build before production use.
+Rebuild **and reinstall** the generated bridge before testing these tools.

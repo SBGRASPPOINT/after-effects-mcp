@@ -1511,6 +1511,14 @@ function executeCommand(command, args, requestId) {
         logToPanel("Attempting to execute: " + command); // Log before switch
         // Use a switch statement for clarity
         switch (command) {
+            case "projectInspect": result = coreProject(); break;
+            case "relinkMedia": result = coreRelink(args); break;
+            case "saveProject": result = coreSave(args); break;
+            case "precompose": result = corePrecompose(args); break;
+            case "renderTemplates": result = coreRenderTemplates(args); break;
+            case "queueStatus": result = coreQueueStatus(args); break;
+            case "queueSubmit": result = coreQueueSubmit(args); break;
+            case "queueRender": result = coreQueueRender(args); break;
             case "fonts": result = workflowFonts(); break;
             case "textAnimator": result = workflowTextAnimator(args); break;
             case "addEffect": result = workflowEffect(args); break;
@@ -1714,9 +1722,10 @@ function checkForCommands() {
                 expired.encoding = "UTF-8";
                 if (expired.open("w")) { expired.write(JSON.stringify({requestId: data.id, status: "expired"})); expired.close(); }
             } else {
-                app.beginUndoGroup('MCP: ' + data.command);
+                var grouped = data.command !== 'saveProject' && data.command !== 'queueRender';
+                if (grouped) app.beginUndoGroup('MCP: ' + data.command);
                 try { executeCommand(data.command, data.args || {}, data.id); }
-                finally { app.endUndoGroup(); }
+                finally { if (grouped) app.endUndoGroup(); }
             }
             file.remove();
         }
