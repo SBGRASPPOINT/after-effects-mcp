@@ -97,7 +97,7 @@ function applyEffect(args) {
 // Helper function to apply effect settings
 function applyEffectSettings(effect, settings) {
     // Skip if no settings are provided
-    if (!settings || Object.keys(settings).length === 0) {
+    if (!settings) {
         return;
     }
     

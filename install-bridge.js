@@ -1,6 +1,5 @@
 // install-bridge.js
 // Script to install the After Effects MCP Bridge to the ScriptUI Panels folder
-import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -12,6 +11,10 @@ const __dirname = path.dirname(__filename);
 // Detect platform
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
+if (!isMac && !isWindows) {
+  console.error('After Effects bridge installation requires Windows or macOS.');
+  process.exit(1);
+}
 
 // Possible After Effects installation paths (common locations)
 const possiblePaths = isMac
@@ -33,8 +36,8 @@ const possiblePaths = isMac
     ];
 
 // Find valid After Effects installation
-let afterEffectsPath = null;
-for (const testPath of possiblePaths) {
+let afterEffectsPath = process.env.AE_INSTALL_PATH || null;
+for (const testPath of (afterEffectsPath ? [] : possiblePaths)) {
   if (fs.existsSync(testPath)) {
     afterEffectsPath = testPath;
     break;
@@ -82,21 +85,9 @@ if (!fs.existsSync(destinationFolder)) {
 try {
   console.log(`Installing bridge script to ${destinationScript}...`);
 
-  if (isMac) {
-    // On Mac, try direct copy first, then sudo if needed
-    try {
-      fs.copyFileSync(sourceScript, destinationScript);
-    } catch {
-      // If direct copy fails, try with sudo
-      execSync(`sudo cp "${sourceScript}" "${destinationScript}"`, { stdio: 'inherit' });
-    }
-  } else {
-    // Try to use PowerShell with elevated privileges on Windows
-    const command = `
-      Start-Process PowerShell -Verb RunAs -ArgumentList "-Command Copy-Item -Path '${sourceScript.replace(/\\/g, '\\\\')}' -Destination '${destinationScript.replace(/\\/g, '\\\\')}' -Force"
-    `;
-    execSync(`powershell -Command "${command}"`, { stdio: 'inherit' });
-  }
+  // Direct copy reports completion accurately. If permissions deny access, the
+  // user can rerun an elevated terminal or use the documented manual copy.
+  fs.copyFileSync(sourceScript, destinationScript);
 
   console.log('Bridge script installed successfully!');
   console.log('\nImportant next steps:');
